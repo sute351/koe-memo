@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>こえメモ TinyASR</title>
+<meta name="description" content="TinyASR で動くオフライン日本語音声メモ。録音した音声を端末内だけで文字起こしします。">
+<meta name="theme-color" content="#2e63d8">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+:root {
+  --bg: #f3f4f7;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --text: #1b1d21;
+  --muted: #666c76;
+  --faint: #9aa0a9;
+  --line: #e2e4e9;
+  --accent: #2e63d8;
+  --accent-2: #1f96a6;
+  --accent-ink: #ffffff;
+  --live: #d0392f;
+  --ok-bg: #e4f4ea;
+  --ok-ink: #156b3e;
+  --warn-bg: #fdf1dc;
+  --warn-ink: #8a5a10;
+  --danger: #c8372d;
+  --shadow: 0 1px 2px rgba(20, 24, 40, .06), 0 6px 18px rgba(20, 24, 40, .05);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111215;
+    --surface: #1b1d21;
+    --surface-2: #22252a;
+    --text: #eceef1;
+    --muted: #a1a8b3;
+    --faint: #6f7680;
+    --line: #2c3037;
+    --accent: #6f9bff;
+    --accent-2: #4ec4d4;
+    --accent-ink: #0c1526;
+    --live: #ef6a5f;
+    --ok-bg: #16301f;
+    --ok-ink: #8fd9ae;
+    --warn-bg: #35290f;
+    --warn-ink: #f0c674;
+    --danger: #ef6a5f;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.6 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+button, select, input, textarea { font: inherit; color: inherit; }
+a { color: var(--accent); }
+button { -webkit-tap-highlight-color: transparent; }
+
+#app { max-width: 620px; margin: 0 auto; padding: 0 14px calc(28px + env(safe-area-inset-bottom)); }
+
+/* header */
+.app-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: calc(14px + env(safe-area-inset-top)) 2px 12px;
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-icon { width: 42px; height: 42px; border-radius: 11px; flex: none; }
+.brand-text { min-width: 0; }
+h1 { font-size: 19px; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: .01em; }
+.brand-accent { color: var(--accent); font-weight: 700; }
+.tagline { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+.chip {
+  flex: none; font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); white-space: nowrap;
+}
+.chip.ok { background: var(--ok-bg); color: var(--ok-ink); border-color: transparent; }
+.chip.warn { background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; }
+
+/* cards */
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+  padding: 16px; margin: 0 0 12px; box-shadow: var(--shadow);
+}
+.card h2 { font-size: 16px; margin: 0 0 8px; font-weight: 700; }
+.card p { margin: 0 0 10px; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.card-head h2 { margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.hint { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 10px 0 0 !important; }
+.error { color: var(--danger); font-size: 13px; margin: 8px 0 0 !important; }
+.status { color: var(--muted); font-size: 13px; min-height: 1.4em; margin: 10px 0 0; }
+.placeholder { color: var(--faint); }
+
+/* buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+  border-radius: 10px; padding: 9px 14px; cursor: pointer; font-size: 14px; font-weight: 600;
+  text-decoration: none; line-height: 1.2; -webkit-tap-highlight-color: transparent;
+}
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn.ghost { background: transparent; }
+.btn.danger { color: var(--danger); }
+.btn.wide { width: 100%; padding: 12px 14px; }
+.btn:disabled, .btn.disabled { opacity: .5; cursor: default; pointer-events: none; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+/* setup */
+#dlBox { margin-top: 10px; }
+progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.dl-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+/* recorder */
+.rec-card { text-align: center; padding-top: 18px; }
+.rec-top { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.timer { font-size: 40px; font-weight: 650; letter-spacing: .04em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.meter { display: flex; align-items: center; justify-content: center; gap: 3px; height: 34px; }
+.meter-bar { width: 4px; height: 30px; border-radius: 2px; background: var(--accent); opacity: .8; transform: scaleY(.12); transform-origin: center; transition: transform 60ms linear; }
+.rec-btn {
+  margin: 14px auto 4px; width: 118px; height: 118px; border-radius: 50%;
+  border: none; cursor: pointer; position: relative;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff; font-size: 16px; font-weight: 700; letter-spacing: .02em;
+  box-shadow: 0 8px 22px rgba(46, 99, 216, .30);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform .08s ease, background .2s ease, box-shadow .2s ease;
+}
+.rec-btn:active { transform: scale(.97); }
+.rec-btn:disabled { background: var(--surface-2); color: var(--muted); box-shadow: none; cursor: default; border: 1px solid var(--line); }
+.rec-btn.on { background: var(--live); box-shadow: 0 8px 22px rgba(208, 57, 47, .35); }
+.rec-btn.on::after {
+  content: ""; position: absolute; inset: -8px; border-radius: 50%;
+  border: 3px solid var(--live); opacity: .45; animation: pulse 1.4s ease-out infinite;
+}
+@keyframes pulse {
+  0% { transform: scale(.9); opacity: .5; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .rec-btn.on::after { animation: none; display: none; } }
+.field { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 12px; }
+.field label { font-size: 13px; color: var(--muted); }
+select {
+  border: 1px solid var(--line); background: var(--surface-2); border-radius: 9px;
+  padding: 7px 10px; font-size: 14px;
+}
+select:disabled { opacity: .5; }
+.rec-card .hint { text-align: left; }
+
+/* result */
+.live {
+  min-height: 130px; max-height: 55vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 13px; font-size: 16px; line-height: 1.75;
+}
+.live .tail { color: var(--muted); }
+.live .pending { color: var(--muted); }
+.result-text {
+  width: 100%; min-height: 160px; resize: vertical; display: block;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 13px; font-size: 16px; line-height: 1.75; outline: none;
+}
+.result-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(46, 99, 216, .15); }
+#memoMeta { margin: 8px 0 0 !important; }
+
+/* file import */
+details > summary { cursor: pointer; font-weight: 700; font-size: 15px; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::after { content: "＋"; color: var(--muted); font-weight: 400; }
+details[open] > summary::after { content: "－"; }
+details[open] > summary { margin-bottom: 10px; }
+#fileInput { display: none; }
+#fileStatus { margin-top: 8px; min-height: 1.2em; }
+
+/* recovery notice */
+.notice { border-color: var(--warn-ink); background: var(--warn-bg); color: var(--text); }
+.notice h2 { color: var(--warn-ink); }
+.notice progress { margin-top: 10px; }
+
+/* history */
+.history-list { list-style: none; padding: 0; margin: 0; }
+.history-item { display: flex; align-items: stretch; gap: 6px; border-top: 1px solid var(--line); }
+.history-item:first-child { border-top: none; }
+.history-item.current .history-open { background: var(--surface-2); border-radius: 8px; }
+.history-open {
+  flex: 1; min-width: 0; text-align: left; background: none; border: none; padding: 10px 8px;
+  cursor: pointer; display: flex; flex-direction: column; gap: 2px; border-radius: 8px;
+}
+.history-open:active { background: var(--surface-2); }
+.history-title { font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.history-del {
+  flex: none; align-self: center; background: none; border: 1px solid transparent; color: var(--muted);
+  font-size: 12px; padding: 5px 8px; border-radius: 8px; cursor: pointer;
+}
+.history-del:hover { color: var(--danger); border-color: var(--line); }
+
+/* about */
+.about p { font-size: 13px; }
+.credits { margin: 0 0 8px; padding-left: 1.2em; font-size: 13px; }
+.credits li { margin: 3px 0; }
+#installBtn { margin-top: 4px; }
+
+/* toast */
+.toast {
+  position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: rgba(24, 26, 32, .92); color: #fff; padding: 9px 16px; border-radius: 999px;
+  font-size: 13px; z-index: 50; max-width: 86vw; text-align: center; pointer-events: none;
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="app-header">
+    <div class="brand">
+      <img class="brand-icon" src="./icons/icon-192.png" alt="" width="42" height="42">
+      <div class="brand-text">
+        <h1>こえメモ <span class="brand-accent">TinyASR</span></h1>
+        <p class="tagline">オフラインで動く日本語音声メモ</p>
+      </div>
+    </div>
+    <div id="netChip" class="chip">起動中…</div>
+  </header>
+
+  <main>
+    <section id="setupCard" class="card" hidden aria-labelledby="setupTitle">
+      <h2 id="setupTitle">はじめての準備</h2>
+      <p>日本語の音声認識モデル（約37MB）をこの端末にダウンロードします。一度ダウンロードすれば、電波のない場所でも録音と文字起こしができます。音声は端末の外に送信されません。</p>
+      <button id="dlBtn" class="btn primary wide">日本語モデルをダウンロードする</button>
+      <div id="dlBox" hidden>
+        <progress id="dlProgress" max="100" value="0"></progress>
+        <div class="dl-line"><span id="dlLabel">ダウンロード中…</span><span id="dlBytes"></span></div>
+      </div>
+      <p id="dlError" class="error" hidden></p>
+    </section>
+
+    <section id="recCard" class="card rec-card" aria-label="録音">
+      <div class="rec-top">
+        <div id="timer" class="timer">00:00</div>
+        <div id="meter" class="meter" aria-hidden="true"></div>
+      </div>
+      <button id="recBtn" class="rec-btn" disabled>
+        <span id="recLabel">読み込み中…</span>
+      </button>
+      <p id="recStatus" class="status" role="status">アプリを起動しています…</p>
+      <div class="field">
+        <label for="script">書き方</label>
+        <select id="script" disabled>
+          <option value="ja" selected>漢字かな交じり</option>
+          <option value="ja-Hira">ひらがな</option>
+          <option value="ja-Kana">カタカナ</option>
+        </select>
+      </div>
+      <p class="hint">録音中は画面を点けたままにしてください（画面のスリープを防ぎます）。音声はこの端末の中だけで文字起こしされます。</p>
+    </section>
+
+    <section id="recoverCard" class="card notice" hidden aria-labelledby="recoverTitle">
+      <h2 id="recoverTitle">前回の録音が残っています</h2>
+      <p id="recoverInfo"></p>
+      <div class="row">
+        <button id="recoverBtn" class="btn primary">文字起こしして保存</button>
+        <button id="recoverDiscardBtn" class="btn ghost">破棄</button>
+      </div>
+      <progress id="recoverProgress" max="100" value="0" hidden></progress>
+      <p id="recoverStatus" class="status" role="status"></p>
+    </section>
+
+    <section id="resultCard" class="card" hidden aria-labelledby="resultTitle">
+      <div class="card-head">
+        <h2 id="resultTitle">文字起こし結果</h2>
+        <span id="saveNote" class="muted small"></span>
+      </div>
+      <div id="liveView" class="live" hidden></div>
+      <textarea id="result" class="result-text" rows="6" hidden placeholder="文字起こし結果がここに入ります" spellcheck="false"></textarea>
+      <p id="memoMeta" class="muted small"></p>
+      <div id="resultActions" class="row" hidden>
+        <button id="copyBtn" class="btn primary">コピー</button>
+        <button id="downloadBtn" class="btn">.txt で保存</button>
+        <button id="deleteBtn" class="btn ghost danger">このメモを削除</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <details id="fileDetails">
+        <summary>音声ファイルから文字起こし</summary>
+        <p class="hint">端末内の音声ファイル（WAV / MP3 / M4A など）を選ぶと、この端末で文字起こしします。ファイルはどこにも送信されません。長いファイルはメモリを多く使います（30分くらいまでが目安）。</p>
+        <label id="fileLabel" class="btn">
+          音声ファイルを選ぶ
+          <input id="fileInput" type="file" accept="audio/*" disabled>
+        </label>
+        <p id="fileStatus" class="status" role="status"></p>
+      </details>
+    </section>
+
+    <section id="historyCard" class="card" aria-labelledby="historyTitle">
+      <div class="card-head">
+        <h2 id="historyTitle">履歴</h2>
+        <span id="historyCount" class="muted small"></span>
+      </div>
+      <p id="historyEmpty" class="muted">まだメモはありません。録音するとここに保存されます。</p>
+      <ul id="historyList" class="history-list"></ul>
+    </section>
+
+    <details class="card about">
+      <summary>このアプリについて（ライセンス・クレジット）</summary>
+      <p>こえメモ TinyASR は、オープンソースの音声認識モデル <strong>TinyASR</strong> を WebAssembly で実行する、オフライン日本語音声メモです。音声と文字起こしは端末内だけで処理され、外部に送信されません。</p>
+      <ul class="credits">
+        <li><a href="https://github.com/dkaraush/tinyasr" target="_blank" rel="noopener">TinyASR（dkaraush/tinyasr）</a> — Apache License 2.0</li>
+        <li><a href="https://huggingface.co/TelegramMessenger/TinyASR" target="_blank" rel="noopener">TinyASR モデル（TelegramMessenger/TinyASR）</a> — Apache License 2.0</li>
+        <li><a href="https://github.com/snakers4/silero-vad" target="_blank" rel="noopener">Silero VAD</a> — MIT License</li>
+      </ul>
+      <p class="small muted">ライセンス全文は <a href="./LICENSE" target="_blank" rel="noopener">LICENSE</a>、帰属表示は <a href="./NOTICE" target="_blank" rel="noopener">NOTICE</a> を参照してください。</p>
+      <button id="installBtn" class="btn" hidden>ホーム画面に追加</button>
+    </details>
+  </main>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="./app.js" defer></script>
+</body>
+</html>

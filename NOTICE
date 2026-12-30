@@ -1,0 +1,30 @@
+こえメモ TinyASR
+===============
+
+This application ("こえメモ TinyASR") is built on the following open-source
+software and models. Attribution and license notices are provided below.
+
+1. TinyASR
+   Source:  https://github.com/dkaraush/tinyasr
+   License: Apache License, Version 2.0 (see LICENSE)
+   - wasm/tinyasr.wasm, wasm/tinyasr-relaxed.wasm: unmodified WebAssembly
+     builds from the upstream repository's web/ directory.
+   - worker.js: adapted from the recognition worker part of the upstream
+     web/index.html demo (single-threaded use; Japanese-only, simplified
+     message protocol).
+   - The UI (index.html, app.js, sw.js) was written for this application and
+     uses the upstream public C API (tinyasr.h) as described in the repository.
+
+2. TinyASR models (Hugging Face: TelegramMessenger/TinyASR)
+   Source:  https://huggingface.co/TelegramMessenger/TinyASR
+   License: Apache License, Version 2.0
+   - models/ja.tzf.gz          (Japanese ASR model; unmodified)
+   - models/tinypar.tpar.gz    (paragraph/line-break formatting model; unmodified)
+   - models/silero_vad.onnx.gz (unmodified copy from the same repository)
+
+3. Silero VAD
+   Source:  https://github.com/snakers4/silero-vad
+   License: MIT License
+   Used as the voice activity detection model bundled in models/silero_vad.onnx.gz.
+
+The full text of the Apache License 2.0 is in the LICENSE file.
