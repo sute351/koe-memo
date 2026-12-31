@@ -152,6 +152,9 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .rec-btn.on::after { animation: none; display: none; } }
 .field { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 12px; }
 .field label { font-size: 13px; color: var(--muted); }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--text) !important; cursor: pointer; }
+.check input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.check input:disabled { opacity: .5; }
 select {
   border: 1px solid var(--line); background: var(--surface-2); border-radius: 9px;
   padding: 7px 10px; font-size: 14px;
@@ -174,6 +177,13 @@ select:disabled { opacity: .5; }
 }
 .result-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(46, 99, 216, .15); }
 #memoMeta { margin: 8px 0 0 !important; }
+
+/* memo audio */
+.audio-panel { margin-top: 10px; }
+#audioPlayer { width: 100%; display: block; }
+.audio-panel .row { margin-top: 8px; }
+.audio-panel .hint { margin-top: 6px !important; }
+.audio-tag { color: var(--accent-2); font-weight: 600; }
 
 /* file import */
 details > summary { cursor: pointer; font-weight: 700; font-size: 15px; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -263,6 +273,11 @@ details[open] > summary { margin-bottom: 10px; }
           <option value="ja-Kana">カタカナ</option>
         </select>
       </div>
+      <div class="field">
+        <label for="keepAudio">音声</label>
+        <label class="check"><input type="checkbox" id="keepAudio" checked disabled> 録音した音声も保存する</label>
+      </div>
+      <p class="hint">音声を保存すると、メモごとに聞き返しと WAV 保存ができます（容量は1分あたり約1.9MB）。OFF にすると文字だけを保存し、音声は文字起こしのあとで破棄します。</p>
       <p class="hint">録音中は画面を点けたままにしてください（画面のスリープを防ぎます）。音声はこの端末の中だけで文字起こしされます。</p>
     </section>
 
@@ -285,6 +300,15 @@ details[open] > summary { margin-bottom: 10px; }
       <div id="liveView" class="live" hidden></div>
       <textarea id="result" class="result-text" rows="6" hidden placeholder="文字起こし結果がここに入ります" spellcheck="false"></textarea>
       <p id="memoMeta" class="muted small"></p>
+      <div id="audioPanel" class="audio-panel" hidden>
+        <audio id="audioPlayer" controls preload="metadata" hidden></audio>
+        <div class="row">
+          <button id="saveWavBtn" class="btn">.wav で保存</button>
+          <button id="deleteAudioBtn" class="btn ghost danger">音声だけ削除</button>
+        </div>
+        <p class="hint">音声はこの端末の中にだけ保存されています（1分あたり約1.9MB）。</p>
+      </div>
+      <p id="noAudioNote" class="muted small" hidden>このメモには音声データがありません。</p>
       <div id="resultActions" class="row" hidden>
         <button id="copyBtn" class="btn primary">コピー</button>
         <button id="downloadBtn" class="btn">.txt で保存</button>
@@ -295,7 +319,7 @@ details[open] > summary { margin-bottom: 10px; }
     <section class="card">
       <details id="fileDetails">
         <summary>音声ファイルから文字起こし</summary>
-        <p class="hint">端末内の音声ファイル（WAV / MP3 / M4A など）を選ぶと、この端末で文字起こしします。ファイルはどこにも送信されません。長いファイルはメモリを多く使います（30分くらいまでが目安）。</p>
+        <p class="hint">端末内の音声ファイル（WAV / MP3 / M4A など）を選ぶと、この端末で文字起こしします。ファイルはどこにも送信されません。長いファイルはメモリを多く使います（30分くらいまでが目安）。取り込んだファイルの音声はメモには保存されません（文字だけ保存）。</p>
         <label id="fileLabel" class="btn">
           音声ファイルを選ぶ
           <input id="fileInput" type="file" accept="audio/*" disabled>

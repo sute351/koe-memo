@@ -3,7 +3,7 @@
  * 日本語モデル（models/ja.tzf.gz, 約37MB）はページ側でダウンロード完了後に
  * MODEL_CACHE へ保存する。どちらも cache-first でオフラインでも動く。
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = 'koe-memo-shell-' + VERSION;
 const MODEL_CACHE = 'koe-memo-models-v1';
 
@@ -26,11 +26,16 @@ const SHELL = [
 ];
 
 self.addEventListener('install', ev => {
-  ev.waitUntil(
-    caches.open(SHELL_CACHE)
-      .then(c => c.addAll(SHELL))
-      .then(() => self.skipWaiting())
-  );
+  ev.waitUntil((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    // ブラウザの HTTP キャッシュに古いファイルが残っていても、サーバーから取り直して新しい版を入れる
+    await Promise.all(SHELL.map(async url => {
+      const res = await fetch(url, { cache: 'reload' });
+      if (!res.ok) throw new Error(`${url}: ${res.status}`);
+      await cache.put(url, res);
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', ev => {

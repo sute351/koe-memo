@@ -10,7 +10,9 @@
   const MODEL_BYTES = 38764152; // models/ja.tzf.gz (gzip) のサイズ
   const MODEL_CACHE = 'koe-memo-models-v1'; // sw.js と同じ名前
   const DB_NAME = 'koe-memo-db';
-  const DB_VER = 1;
+  const DB_VER = 2;                       // v2: 音声保存用の 'audio' ストアを追加（既存ストアはそのまま）
+  const KEEP_AUDIO_KEY = 'koe-memo.keepAudio'; // 録音した音声を保存するか（'0' で OFF、未設定は ON）
+  const AUDIO_SAMPLE_RATE = 16000;        // 保存する音声は 16kHz / 16bit / mono PCM
   const CHUNK_FLUSH_SAMPLES = 16000 * 4;  // 4秒ごとに IndexedDB へ区切り保存（中断時のロスを小さく）
   const LIVE_BACKLOG_LIMIT_SEC = 30;      // live がこれ以上遅れたら残りは録音後に一括処理
   const FILE_STEP = 32000;                // 一括処理でワーカーへ渡す単位（2秒）
@@ -28,6 +30,10 @@
   let memos = [];
   let currentMemo = null;
   let saveTimer = null;
+
+  let audioUrl = null;        // 再生用の object URL（メモ切り替え・削除・音声削除で revoke する）
+  let audioBlob = null;       // 表示中メモの WAV Blob（再生と WAV 保存に使う）
+  let audioLoadSeq = 0;       // 非同期読み込みの競合対策
 
   let recording = null;       // 録音中の作業データ
   let pendingFinalize = null; // 停止後、ワーカーの 'stopped' を待っているデータ
@@ -80,6 +86,7 @@
         if (!db.objectStoreNames.contains('memos')) db.createObjectStore('memos', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('chunks')) db.createObjectStore('chunks', { keyPath: ['recId', 'seq'] });
         if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio', { keyPath: 'recId' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -108,6 +115,102 @@
       const t = db.transaction(['drafts', 'chunks'], 'readwrite');
       t.objectStore('drafts').delete(recId);
       t.objectStore('chunks').delete(IDBKeyRange.bound([recId, 0], [recId, Number.MAX_SAFE_INTEGER]));
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('abort'));
+    });
+  }
+
+  // ---------------------------------------------------------------- saved audio (WAV)
+  // 録音は 'chunks' に 4 秒ごとの Int16Array（16kHz / 16bit / mono PCM）で保存されている。
+  // 「音声も保存する」が ON なら、文字起こし後にそれを 1 本の WAV Blob にして 'audio' ストアへ移し、
+  // メモに audioId（= 録音時の recId）を紐付ける。chunks は従来どおり下書きと一緒に消す。
+  function keepAudioPref() {
+    try { return localStorage.getItem(KEEP_AUDIO_KEY) !== '0'; } catch (_) { return true; }
+  }
+
+  function wavHeaderBytes(dataBytes) {
+    const buf = new ArrayBuffer(44);
+    const v = new DataView(buf);
+    const str = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+    str(0, 'RIFF');
+    v.setUint32(4, 36 + dataBytes, true);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    v.setUint32(16, 16, true);                          // fmt チャンクサイズ
+    v.setUint16(20, 1, true);                           // PCM
+    v.setUint16(22, 1, true);                           // mono
+    v.setUint32(24, AUDIO_SAMPLE_RATE, true);
+    v.setUint32(28, AUDIO_SAMPLE_RATE * 2, true);       // byte rate（16bit mono）
+    v.setUint16(32, 2, true);                           // block align
+    v.setUint16(34, 16, true);                          // bits per sample
+    str(36, 'data');
+    v.setUint32(40, dataBytes, true);
+    return buf;
+  }
+
+  // recId のチャンクを seq 順に 1 つずつ読む（長時間録音でも一括でメモリに載せない）
+  function forEachChunk(recId, fn) {
+    return openDB().then(db => new Promise((resolve, reject) => {
+      const t = db.transaction('chunks', 'readonly');
+      const range = IDBKeyRange.bound([recId, 0], [recId, Number.MAX_SAFE_INTEGER]);
+      const req = t.objectStore('chunks').openCursor(range);
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) { resolve(); return; }
+        try { fn(cur.value); } catch (e) { reject(e); return; }
+        cur.continue();
+      };
+      req.onerror = () => reject(req.error);
+    }));
+  }
+
+  // チャンクごとに小さい Blob を作ってから 1 本の WAV Blob にまとめる（大きな連続バッファを作らない）
+  async function buildWavFromChunks(recId) {
+    const parts = [];
+    let dataBytes = 0;
+    await forEachChunk(recId, rec => {
+      const pcm = rec && rec.pcm;
+      if (!pcm || !pcm.length) return;
+      parts.push(new Blob([new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)]));
+      dataBytes += pcm.byteLength;
+    });
+    if (!dataBytes) return null;
+    return new Blob([wavHeaderBytes(dataBytes), ...parts], { type: 'audio/wav' });
+  }
+
+  async function saveAudioForRec(recId, durationSec) {
+    const blob = await buildWavFromChunks(recId);
+    if (!blob) return null;
+    const rec = { recId, blob, bytes: blob.size, durationSec, createdAt: Date.now() };
+    await dbPut('audio', rec);
+    return rec;
+  }
+
+  // 音声レコードが見つからないメモの audioId を外し、どのメモからも参照されない音声レコードを片付ける
+  async function reconcileAudio() {
+    try {
+      const keys = await idb('audio', 'readonly', s => s.getAllKeys());
+      const have = new Set(keys);
+      const used = new Set();
+      let changed = false;
+      for (const m of memos) {
+        if (!m.audioId) continue;
+        if (have.has(m.audioId)) { used.add(m.audioId); continue; }
+        delete m.audioId; changed = true;
+        try { await dbPut('memos', m); } catch (e) { console.warn(e); }
+      }
+      for (const k of keys) if (!used.has(k)) { try { await dbDelete('audio', k); } catch (e) { console.warn(e); } }
+      if (changed) renderHistory();
+    } catch (e) { console.warn('audio reconcile failed', e); }
+  }
+
+  async function deleteMemoRecord(m) {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const t = db.transaction(['memos', 'audio'], 'readwrite');
+      t.objectStore('memos').delete(m.id);
+      if (m.audioId) t.objectStore('audio').delete(m.audioId);
       t.oncomplete = () => resolve();
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error || new Error('abort'));
@@ -428,6 +531,7 @@ registerProcessor("p",P)`;
     if (s === 'needs-model') { $('dlBox').hidden = true; $('dlBtn').hidden = false; }
     $('dlBtn').disabled = s !== 'needs-model';
     $('script').disabled = s !== 'idle';
+    $('keepAudio').disabled = s !== 'idle';
     $('fileInput').disabled = s !== 'idle';
     $('fileLabel').classList.toggle('disabled', s !== 'idle');
     updateResultVisibility();
@@ -488,6 +592,13 @@ registerProcessor("p",P)`;
       const meta = document.createElement('span');
       meta.className = 'history-meta';
       meta.textContent = metaLine(m);
+      if (m.audioId) {
+        meta.append(' ・ ');
+        const tag = document.createElement('span');
+        tag.className = 'audio-tag';
+        tag.textContent = '音声あり';
+        meta.append(tag);
+      }
       openBtn.append(title, meta);
       openBtn.addEventListener('click', () => openFromHistory(m.id));
       const del = document.createElement('button');
@@ -517,6 +628,7 @@ registerProcessor("p",P)`;
     ta.value = memo.text;
     $('saveNote').textContent = '保存済み';
     $('memoMeta').textContent = `${formatDateTime(memo.createdAt)} ・ ${formatDuration(memo.durationSec || 0)} ・ ${SCRIPTS[memo.script] || '漢字かな交じり'}${memo.source === 'file' ? ' ・ ファイル' : memo.source === 'recovery' ? ' ・ 復元' : ''}`;
+    showAudioForMemo(memo);
     renderHistory();
     updateResultVisibility();
     autoGrow(ta);
@@ -550,9 +662,9 @@ registerProcessor("p",P)`;
     if (!m) return;
     if (appState !== 'idle') { toast('録音中・文字起こし中は削除できません'); return; }
     if (!confirm(`このメモを削除しますか？\n「${memoTitle(m)}」`)) return;
-    try { await dbDelete('memos', m.id); } catch (e) { console.warn(e); toast('削除に失敗しました'); return; }
+    try { await deleteMemoRecord(m); } catch (e) { console.warn(e); toast('削除に失敗しました'); return; }
     memos = memos.filter(x => x.id !== m.id);
-    if (currentMemo && currentMemo.id === m.id) { currentMemo = null; $('result').value = ''; }
+    if (currentMemo && currentMemo.id === m.id) { clearAudioPlayer(); currentMemo = null; $('result').value = ''; }
     renderHistory();
     updateResultVisibility();
     toast('削除しました');
@@ -586,11 +698,84 @@ registerProcessor("p",P)`;
     toast('.txt を保存しました');
   }
 
+  // ---------------------------------------------------------------- audio player (memo)
+  function clearAudioPlayer() {
+    audioLoadSeq++;
+    const player = $('audioPlayer');
+    if (player) {
+      try { player.pause(); } catch (_) { }
+      try { player.removeAttribute('src'); } catch (_) { }
+    }
+    if (audioUrl) { try { URL.revokeObjectURL(audioUrl); } catch (_) { } }
+    audioUrl = null;
+    audioBlob = null;
+    if (player) player.hidden = true;
+    $('audioPanel').hidden = true;
+    $('noAudioNote').hidden = true;
+  }
+
+  async function showAudioForMemo(memo) {
+    clearAudioPlayer();
+    const seq = audioLoadSeq;
+    if (!memo) return;
+    if (!memo.audioId) { $('noAudioNote').hidden = false; return; }
+    let rec = null;
+    try { rec = await dbGet('audio', memo.audioId); } catch (e) { console.warn('audio load failed', e); }
+    if (seq !== audioLoadSeq || currentMemo !== memo) return;
+    if (!rec || !rec.blob) {
+      delete memo.audioId;
+      try { await dbPut('memos', memo); } catch (_) { }
+      if (seq === audioLoadSeq && currentMemo === memo) $('noAudioNote').hidden = false;
+      renderHistory();
+      return;
+    }
+    audioBlob = rec.blob;
+    audioUrl = URL.createObjectURL(audioBlob);
+    const player = $('audioPlayer');
+    player.src = audioUrl;
+    player.hidden = false;
+    $('audioPanel').hidden = false;
+    $('noAudioNote').hidden = true;
+  }
+
+  function saveWav() {
+    const m = currentMemo;
+    if (!m || !audioBlob) { toast('保存できる音声がありません'); return; }
+    const d = new Date(m.createdAt);
+    const name = `koe-memo-${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}.wav`;
+    const url = URL.createObjectURL(audioBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast('.wav を保存しました');
+  }
+
+  async function deleteAudioOnly() {
+    const m = currentMemo;
+    if (!m || !m.audioId) return;
+    if (appState !== 'idle') { toast('録音中・文字起こし中は削除できません'); return; }
+    if (!confirm('このメモの音声だけを削除しますか？\n文字起こしは残ります。')) return;
+    const audioId = m.audioId;
+    try { await dbDelete('audio', audioId); } catch (e) { console.warn(e); toast('削除に失敗しました'); return; }
+    delete m.audioId;
+    m.updatedAt = Date.now();
+    try { await dbPut('memos', m); } catch (e) { console.warn(e); }
+    clearAudioPlayer();
+    if (currentMemo === m) $('noAudioNote').hidden = false;
+    renderHistory();
+    toast('音声を削除しました（文字は残っています）');
+  }
+
   // ---------------------------------------------------------------- recording
   async function startRecording() {
     if (appState !== 'idle' || !workerReady || !modelLoaded) return;
     setState('starting');
     currentMemo = null;
+    clearAudioPlayer();
     updateResultVisibility();
     const script = $('script').value;
     const recId = newId();
@@ -692,6 +877,16 @@ registerProcessor("p",P)`;
       }
       finalizingRec = null;
     }
+    // 音声保存が ON なら、録音した音声（chunks）を WAV Blob にして 'audio' へ移してから下書きを消す
+    let audioId = null;
+    let audioFailed = false;
+    if (text.trim() && r.samples > 0 && keepAudioPref()) {
+      $('recStatus').textContent = '音声を保存しています…';
+      try {
+        const rec = await saveAudioForRec(r.recId, durationSec);
+        if (rec) audioId = rec.recId; else audioFailed = true;
+      } catch (e) { console.warn('audio save failed', e); audioFailed = true; }
+    }
     try { await deleteDraft(r.recId); } catch (e) { console.warn(e); }
     if (draft && draft.id === r.recId) { draft = null; $('recoverCard').hidden = true; }
     if (!text.trim()) {
@@ -703,12 +898,14 @@ registerProcessor("p",P)`;
       id: newId(), createdAt: Date.now(), updatedAt: Date.now(),
       text: text.trim(), durationSec, script: r.script, source: 'mic',
     };
+    if (audioId) memo.audioId = audioId;
     await dbPut('memos', memo);
     memos.unshift(memo);
     memos.sort((a, b) => b.createdAt - a.createdAt);
     setState('idle');
     openMemo(memo);
-    $('recStatus').textContent = `保存しました（${formatDuration(durationSec)}）。文を直すこともできます。`;
+    $('recStatus').textContent = `保存しました（${formatDuration(durationSec)}）。文を直すこともできます。`
+      + (audioFailed ? ' ※音声の保存に失敗しました（端末の空き容量を確認してください）。' : '');
   }
 
   // ---------------------------------------------------------------- whole-file pass (upload / recovery / finishing)
@@ -969,6 +1166,16 @@ registerProcessor("p",P)`;
         $('recoverProgress').value = Math.round(done * 100);
         $('recoverStatus').textContent = `文字起こし中… ${Math.round(done * 100)}%`;
       });
+      // 復元時も音声保存が ON なら、録音した音声をメモに紐付けて残す
+      let audioId = null;
+      let audioFailed = false;
+      const durationSec = (res.samples || totalSamples) / 16000;
+      if (res.text && keepAudioPref()) {
+        try {
+          const rec = await saveAudioForRec(d.id, durationSec);
+          if (rec) audioId = rec.recId; else audioFailed = true;
+        } catch (e) { console.warn('audio save failed', e); audioFailed = true; }
+      }
       await deleteDraft(d.id);
       if (draft && draft.id === d.id) draft = null;
       $('recoverCard').hidden = true;
@@ -978,17 +1185,18 @@ registerProcessor("p",P)`;
         setState('idle');
         return;
       }
-      const durationSec = (res.samples || totalSamples) / 16000;
       const memo = {
         id: newId(), createdAt: d.createdAt || Date.now(), updatedAt: Date.now(),
         text: res.text, durationSec, script: lang, source: 'recovery',
       };
+      if (audioId) memo.audioId = audioId;
       await dbPut('memos', memo);
       memos.unshift(memo);
       memos.sort((a, b) => b.createdAt - a.createdAt);
       setState('idle');
       openMemo(memo);
-      $('recStatus').textContent = '前回の録音を復元して保存しました。';
+      $('recStatus').textContent = '前回の録音を復元して保存しました。'
+        + (audioFailed ? ' ※音声の保存に失敗しました（端末の空き容量を確認してください）。' : '');
     } catch (err) {
       console.error(err);
       $('recoverStatus').textContent = '復元に失敗しました: ' + (err && err.message ? err.message : err);
@@ -1141,6 +1349,14 @@ registerProcessor("p",P)`;
     $('copyBtn').addEventListener('click', copyResult);
     $('downloadBtn').addEventListener('click', downloadResult);
     $('deleteBtn').addEventListener('click', () => { if (currentMemo) deleteMemo(currentMemo); });
+    $('saveWavBtn').addEventListener('click', saveWav);
+    $('deleteAudioBtn').addEventListener('click', deleteAudioOnly);
+    const ka = $('keepAudio');
+    ka.checked = keepAudioPref();
+    ka.addEventListener('change', () => {
+      try { localStorage.setItem(KEEP_AUDIO_KEY, ka.checked ? '1' : '0'); } catch (_) { }
+      toast(ka.checked ? '録音した音声も保存します（1分あたり約1.9MB）' : '音声は保存しません（文字だけ保存）');
+    });
     $('fileInput').addEventListener('change', () => {
       const f = $('fileInput').files && $('fileInput').files[0];
       if (f) transcribeFile(f);
@@ -1189,6 +1405,7 @@ registerProcessor("p",P)`;
       memos = (await dbGetAll('memos')).sort((a, b) => b.createdAt - a.createdAt);
     } catch (e) { console.warn('history load failed', e); memos = []; }
     renderHistory();
+    await reconcileAudio();
     await loadDrafts().catch(e => console.warn('draft check failed', e));
     try {
       await initEngine();
